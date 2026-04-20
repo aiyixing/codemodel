@@ -1,21 +1,34 @@
+Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName System.Drawing
+
 Add-Type @"
     using System;
     using System.Runtime.InteropServices;
-    using System.Drawing;
-    using System.Drawing.Imaging;
+    using System.Text;
     
-    public class WindowCapture {
+    public class WindowHelper {
+        public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
+        
+        [DllImport("user32.dll")]
+        public static extern bool EnumWindows(EnumWindowsProc enumProc, IntPtr lParam);
+        
         [DllImport("user32.dll")]
         public static extern IntPtr GetForegroundWindow();
         
         [DllImport("user32.dll")]
-        public static extern IntPtr FindWindow(string lpClassName, string lpWindowName);
+        public static extern int GetWindowText(IntPtr hWnd, StringBuilder text, int count);
+        
+        [DllImport("user32.dll")]
+        public static extern int GetWindowTextLength(IntPtr hWnd);
+        
+        [DllImport("user32.dll")]
+        public static extern bool IsWindowVisible(IntPtr hWnd);
         
         [DllImport("user32.dll")]
         public static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
         
         [DllImport("user32.dll")]
-        public static extern bool PrintWindow(IntPtr hWnd, IntPtr hdcBlt, int nFlags);
+        public static extern bool SetForegroundWindow(IntPtr hWnd);
         
         [StructLayout(LayoutKind.Sequential)]
         public struct RECT {
@@ -25,44 +38,65 @@ Add-Type @"
             public int Bottom;
         }
         
-        public static Bitmap CaptureWindow(IntPtr hWnd) {
-            RECT rect;
-            GetWindowRect(hWnd, out rect);
+        public static IntPtr FindWindowByTitleContains(string titlePart) {
+            IntPtr foundWnd = IntPtr.Zero;
             
-            int width = rect.Right - rect.Left;
-            int height = rect.Bottom - rect.Top;
+            EnumWindows((hWnd, lParam) => {
+                if (IsWindowVisible(hWnd)) {
+                    int length = GetWindowTextLength(hWnd);
+                    if (length > 0) {
+                        StringBuilder sb = new StringBuilder(length + 1);
+                        GetWindowText(hWnd, sb, sb.Capacity);
+                        string title = sb.ToString();
+                        
+                        if (title.IndexOf(titlePart, StringComparison.OrdinalIgnoreCase) >= 0) {
+                            foundWnd = hWnd;
+                            return false;
+                        }
+                    }
+                }
+                return true;
+            }, IntPtr.Zero);
             
-            Bitmap bitmap = new Bitmap(width, height, PixelFormat.Format32bppArgb);
-            Graphics graphics = Graphics.FromImage(bitmap);
-            IntPtr hdc = graphics.GetHdc();
-            
-            PrintWindow(hWnd, hdc, 0);
-            
-            graphics.ReleaseHdc(hdc);
-            graphics.Dispose();
-            
-            return bitmap;
-        }
-        
-        public static IntPtr FindWindowByTitle(string title) {
-            return FindWindow(null, title);
+            return foundWnd;
         }
     }
-"@ -ReferencedAssemblies "System.Drawing", "System.Windows.Forms"
+"@
 
-$windowTitle = "codemodel"
+$windowTitlePart = "Trae CN"
 $outputPath = "C:\project\autoit\codemodel\task1\window_screenshot.png"
 
-$hWnd = [WindowCapture]::FindWindowByTitle($windowTitle)
+Write-Host "Looking for window containing: $windowTitlePart"
+
+$hWnd = [WindowHelper]::FindWindowByTitleContains($windowTitlePart)
 
 if ($hWnd -eq [IntPtr]::Zero) {
-    Write-Host "Window not found: $windowTitle"
+    Write-Host "Window not found containing: $windowTitlePart"
     Write-Host "Using foreground window instead..."
-    $hWnd = [WindowCapture]::GetForegroundWindow()
+    $hWnd = [WindowHelper]::GetForegroundWindow()
+} else {
+    Write-Host "Window found! Bringing to foreground..."
+    [WindowHelper]::SetForegroundWindow($hWnd) | Out-Null
+    Start-Sleep -Milliseconds 500
 }
 
-$bitmap = [WindowCapture]::CaptureWindow($hWnd)
+$rect = New-Object WindowHelper+RECT
+[WindowHelper]::GetWindowRect($hWnd, [ref]$rect) | Out-Null
+
+$left = $rect.Left
+$top = $rect.Top
+$width = $rect.Right - $rect.Left
+$height = $rect.Bottom - $rect.Top
+
+Write-Host "Window position: Left=$left, Top=$top, Width=$width, Height=$height"
+
+$bitmap = New-Object System.Drawing.Bitmap $width, $height
+$graphics = [System.Drawing.Graphics]::FromImage($bitmap)
+
+$graphics.CopyFromScreen($left, $top, 0, 0, $bitmap.Size)
+
 $bitmap.Save($outputPath, [System.Drawing.Imaging.ImageFormat]::Png)
+$graphics.Dispose()
 $bitmap.Dispose()
 
 Write-Host "Window screenshot saved to: $outputPath"
